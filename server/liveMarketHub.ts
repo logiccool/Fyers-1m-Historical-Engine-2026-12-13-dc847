@@ -1,10 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fyersDataSocket, type FyersSocketInstance } from 'fyers-api-v3';
-import { getAuthState } from './auth.ts';
-import { getEnvConfig } from './config.ts';
+import { ensureValidToken, getAuthState } from './auth.ts';
+import { getEnvConfig, hasTotpCredentials } from './config.ts';
 import { telemetry } from './events.ts';
-import { SECTOR_DEFINITIONS } from './marketContextLogic.ts';
+import {
+  SECTOR_DEFINITIONS,
+  getSocketSubscriptionSymbols,
+  isHeatMapOnlyWindow,
+} from './marketContextLogic.ts';
 import { DATA_ROOT } from './storage.ts';
 import { getCachedUniverse } from './universe.ts';
 
@@ -65,6 +69,8 @@ class LiveMarketHub {
   private activeDateKey: string | null = null;
   private schedulerTimer: NodeJS.Timeout | null = null;
   private consumers = new Map<string, LiveMarketConsumer>();
+  private lastAutoTotpAttemptMs = 0;
+  private autoTotpInFlight = false;
 
   public registerConsumer(consumer: LiveMarketConsumer): void {
     this.consumers.set(consumer.id, consumer);
@@ -83,7 +89,7 @@ class LiveMarketHub {
     if (this.schedulerTimer) return;
     this.schedulerTimer = setInterval(() => {
       this.tickLifecycle();
-    }, 10_000);
+    }, 2_000);
     this.tickLifecycle();
   }
 
@@ -120,7 +126,8 @@ class LiveMarketHub {
     }
 
     // Shared Live WebSocket window: 09:14:30 .. 15:30:30 IST
-    // Covers pre-open baseline (09:14:30-09:14:59), Screener 1 (09:15-09:19), Screener 2 (09:15-09:29), and Screener 3 (09:15-15:30)
+    // On STANDARD plan, WebSocket streams the 13 sector indices (<=100 symbol limit) while
+    // F&O equities poll via rate-limited REST Quotes. On PRIME, WebSocket streams all F&O symbols.
     const inSocketWindow =
       clock.secondOfDay >= 9 * 3600 + 14 * 60 + 30 &&
       clock.secondOfDay <= 15 * 3600 + 30 * 60 + 30;
@@ -132,19 +139,40 @@ class LiveMarketHub {
     }
   }
 
+  private tryAutoRefreshToken(): void {
+    if (this.autoTotpInFlight || !hasTotpCredentials()) return;
+    const nowMs = Date.now();
+    if (nowMs - this.lastAutoTotpAttemptMs < 5 * 60 * 1000) return;
+
+    this.lastAutoTotpAttemptMs = nowMs;
+    this.autoTotpInFlight = true;
+    void ensureValidToken()
+      .then(() => {
+        this.tickLifecycle();
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Auto TOTP refresh failed';
+        telemetry.log('WARNING', `LiveMarketHub auto TOTP refresh skipped: ${msg}`);
+      })
+      .finally(() => {
+        this.autoTotpInFlight = false;
+      });
+  }
+
   private ensureSocketConnected(): void {
     if (this.socket) return;
     const auth = getAuthState();
-    const { appId } = getEnvConfig();
-    if (!auth.token || !appId || auth.status === 'DISCONNECTED' || auth.status === 'EXPIRED') {
+    const { appId, planTier } = getEnvConfig();
+    if (!appId) return;
+    if (!auth.token || auth.status === 'DISCONNECTED' || auth.status === 'EXPIRED') {
+      this.tryAutoRefreshToken();
       return;
     }
 
     const fnoSymbols = getCachedUniverse().entries.map((e) => e.symbol);
-    if (fnoSymbols.length === 0) return;
-    const symbols = Array.from(
-      new Set([...fnoSymbols, ...SECTOR_DEFINITIONS.map((d) => d.fyersSymbol)]),
-    );
+    const sectorSymbols = SECTOR_DEFINITIONS.map((d) => d.fyersSymbol);
+    const symbols = getSocketSubscriptionSymbols(planTier, fnoSymbols, sectorSymbols);
+    if (symbols.length === 0) return;
 
     const logDir = path.join(DATA_ROOT, 'cache', 'fyers_ws_logs');
     fs.mkdirSync(logDir, { recursive: true });
@@ -161,9 +189,13 @@ class LiveMarketHub {
           for (let i = 0; i < symbols.length; i += 50) {
             skt.subscribe(symbols.slice(i, i + 50));
           }
+          const scopeLabel =
+            planTier === 'PRIME'
+              ? `${symbols.length} F&O + sector symbols (Prime)`
+              : `${symbols.length} sector index symbols (Standard <=100 WS limit; F&O equities via rate-limited REST Quotes)`;
           telemetry.log(
             'INFO',
-            `Shared LiveMarketHub WebSocket subscribed to ${symbols.length} F&O symbols (FullMode) for 09:15–15:30 IST scans.`,
+            `Shared LiveMarketHub WebSocket subscribed to ${scopeLabel}.`,
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Subscription error';
@@ -215,8 +247,26 @@ class LiveMarketHub {
 
     this.liveTickCount += validTicks.length;
     const clock = getIstClock();
+    const heatMapOnly = isHeatMapOnlyWindow(clock.isWeekday, clock.secondOfDay);
     for (const consumer of this.consumers.values()) {
+      if (heatMapOnly && consumer.id !== 'market_context') continue;
       consumer.onTickBatch(validTicks, clock);
+    }
+  }
+
+  /**
+   * Fans normalized REST `/data/quotes` snapshots into Screener 1/2/3 during pre-open and the
+   * opening 15-minute scan. After 09:30:30 IST, only the Heat Map (`market_context`) updates.
+   */
+  public ingestRestTicks(ticks: Array<Record<string, unknown>>, clock = getIstClock()): void {
+    if (ticks.length === 0) return;
+    this.liveTickCount += ticks.length;
+    if (isHeatMapOnlyWindow(clock.isWeekday, clock.secondOfDay)) {
+      return;
+    }
+    for (const consumer of this.consumers.values()) {
+      if (consumer.id === 'market_context') continue;
+      consumer.onTickBatch(ticks, clock);
     }
   }
 }

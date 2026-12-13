@@ -4,11 +4,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   SECTOR_DEFINITIONS,
+  STANDARD_WS_SYMBOL_CAP,
   buildMarketContextPayload,
   computeBreadthCounts,
   computePreOpenSnapshot,
   computeQuoteMetrics,
   filterSectorMapAgainstUniverse,
+  getQuotePollPolicy,
+  getSocketSubscriptionSymbols,
+  isHeatMapOnlyWindow,
   isInPreOpenCaptureWindow,
   rankSectorMovers,
   resolveContextSymbolKey,
@@ -152,4 +156,44 @@ test('computeBreadthCounts and computePreOpenSnapshot track pre-open vs live ope
   assert.equal(payload.breadth.total_fno, 3);
   assert.equal(payload.breadth.pre_open.advances, 1);
   assert.equal(payload.breadth.live_vs_open.advances, 2);
+});
+
+test('getSocketSubscriptionSymbols respects Fyers Standard 100-symbol cap', () => {
+  const fnoSymbols = Array.from({ length: 218 }, (_, i) => `NSE:STOCK${i}-EQ`);
+  const sectorSymbols = SECTOR_DEFINITIONS.map((d) => d.fyersSymbol);
+
+  const std = getSocketSubscriptionSymbols('STANDARD', fnoSymbols, sectorSymbols);
+  assert.equal(std.length, sectorSymbols.length);
+  assert.ok(std.length <= STANDARD_WS_SYMBOL_CAP);
+  assert.deepEqual(std, sectorSymbols);
+
+  const prime = getSocketSubscriptionSymbols('PRIME', fnoSymbols, sectorSymbols);
+  assert.equal(prime.length, fnoSymbols.length + sectorSymbols.length);
+});
+
+test('isHeatMapOnlyWindow and getQuotePollPolicy gate post-15m updates accurately', () => {
+  const sec = (h: number, m: number, s = 0) => h * 3600 + m * 60 + s;
+
+  assert.equal(isHeatMapOnlyWindow(true, sec(9, 30, 30)), false);
+  assert.equal(isHeatMapOnlyWindow(true, sec(9, 30, 31)), true);
+  assert.equal(isHeatMapOnlyWindow(true, sec(15, 30, 30)), true);
+  assert.equal(isHeatMapOnlyWindow(true, sec(15, 30, 31)), false);
+  assert.equal(isHeatMapOnlyWindow(false, sec(11, 0, 0)), false);
+
+  assert.deepEqual(
+    getQuotePollPolicy({ isWeekday: true, secondOfDay: sec(9, 8, 0), planTier: 'STANDARD', socketConnected: false }),
+    { mode: 'PRE_OPEN', intervalMs: 15_000 },
+  );
+  assert.deepEqual(
+    getQuotePollPolicy({ isWeekday: true, secondOfDay: sec(9, 15, 0), planTier: 'STANDARD', socketConnected: true }),
+    { mode: 'OPENING_15M', intervalMs: 8_000 },
+  );
+  assert.deepEqual(
+    getQuotePollPolicy({ isWeekday: true, secondOfDay: sec(9, 30, 31), planTier: 'STANDARD', socketConnected: true }),
+    { mode: 'HEATMAP_ONLY', intervalMs: 45_000 },
+  );
+  assert.deepEqual(
+    getQuotePollPolicy({ isWeekday: true, secondOfDay: sec(15, 31, 0), planTier: 'STANDARD', socketConnected: false }),
+    { mode: 'OFF', intervalMs: 0 },
+  );
 });

@@ -64,11 +64,23 @@ export class FyersRateLimiter {
     this.backoffReason = null;
   }
 
+  public isDailyQuotaExhausted(): boolean {
+    const nowMs = Date.now();
+    this.prune(nowMs);
+    const { dailyLimit } = this.getLimits();
+    return this.dailyCount >= dailyLimit;
+  }
+
   public async acquireSlot(shouldAbort: () => boolean): Promise<boolean> {
     while (!shouldAbort()) {
       const nowMs = Date.now();
       this.prune(nowMs);
-      const { maxPerSec, maxPerMin } = this.getLimits();
+      const { maxPerSec, maxPerMin, dailyLimit } = this.getLimits();
+
+      if (this.dailyCount >= dailyLimit) {
+        this.backoffReason = `Daily API quota limit (${dailyLimit.toLocaleString()}) reached`;
+        return false;
+      }
 
       if (this.backoffUntilEpoch !== null) {
         const waitMs = Math.max(250, this.backoffUntilEpoch * 1000 - nowMs);

@@ -10,12 +10,14 @@ import {
   computePreOpenSnapshot,
   computeQuoteMetrics,
   filterSectorMapAgainstUniverse,
+  getQuotePollPolicy,
   isInPreOpenCaptureWindow,
   resolveContextSymbolKey,
   type MarketContextPayload,
   type PreOpenBreadthSnapshot,
   type QuoteMetrics,
 } from './marketContextLogic.ts';
+import { rateLimiter } from './rateLimiter.ts';
 import { DATA_ROOT, atomicWriteJsonSync, readJsonSafe } from './storage.ts';
 import { getCachedUniverse } from './universe.ts';
 
@@ -214,25 +216,24 @@ class MarketContextEngine {
   }
 
   private handleLifecycleTick(clock: IstClock): void {
-    if (!clock.isWeekday) return;
+    const { planTier } = getEnvConfig();
+    const hubStatus = liveMarketHub.getStatus();
+    const policy = getQuotePollPolicy({
+      isWeekday: clock.isWeekday,
+      secondOfDay: clock.secondOfDay,
+      planTier,
+      socketConnected: hubStatus.socketConnected,
+    });
+    if (policy.mode === 'OFF') return;
 
-    // Between 09:08 and 09:14:59 IST, poll Fyers REST quotes every 15s for pre-open breadth & sector preview
-    if (isInPreOpenCaptureWindow(clock.minuteOfDay)) {
-      const ageMs = Date.now() - this.lastRestFetchMs;
-      if (!this.preOpenSnapshot.captured_at || ageMs >= 15_000) {
-        void this.refreshFromFyersQuotes(true);
-      }
+    const ageMs = Date.now() - this.lastRestFetchMs;
+    if (policy.mode === 'PRE_OPEN' && !this.preOpenSnapshot.captured_at && this.quotes.size === 0) {
+      void this.refreshFromFyersQuotes(true);
       return;
     }
 
-    // If during market hours (09:15..15:30) and WebSocket hasn't populated quotes yet, hydrate once via REST
-    const inRegularMarket =
-      clock.secondOfDay >= 9 * 3600 + 15 * 60 && clock.secondOfDay <= 15 * 3600 + 30 * 60;
-    if (inRegularMarket) {
-      const hubStatus = liveMarketHub.getStatus();
-      if (!hubStatus.socketConnected && Date.now() - this.lastRestFetchMs >= 30_000) {
-        void this.refreshFromFyersQuotes(true);
-      }
+    if (ageMs >= policy.intervalMs) {
+      void this.refreshFromFyersQuotes(true);
     }
   }
 
@@ -298,8 +299,20 @@ class MarketContextEngine {
     this.restFetchInFlight = (async () => {
       this.lastRestFetchMs = Date.now();
       let updatedCount = 0;
+      const restTicks: Array<Record<string, unknown>> = [];
 
       for (let i = 0; i < symbols.length; i += 50) {
+        const acquired = await rateLimiter.acquireSlot(() => false);
+        if (!acquired) {
+          if (rateLimiter.isDailyQuotaExhausted()) {
+            telemetry.log(
+              'WARNING',
+              'Daily Fyers API quota limit reached; pausing REST Quotes polling.',
+            );
+          }
+          break;
+        }
+
         const batch = symbols.slice(i, i + 50);
         try {
           const url = new URL(FYERS_QUOTES_URL);
@@ -311,6 +324,21 @@ class MarketContextEngine {
             },
             signal: AbortSignal.timeout(10_000),
           });
+          if (resp.status === 429) {
+            rateLimiter.triggerBackoff(60, 'Fyers Quotes HTTP 429');
+            telemetry.log(
+              'RATE-LIMIT',
+              'Fyers Quotes returned HTTP 429; backing off REST polling for 60s.',
+            );
+            break;
+          }
+          if (resp.status === 401) {
+            telemetry.log(
+              'WARNING',
+              'Fyers Quotes returned HTTP 401; re-authenticate Fyers account.',
+            );
+            break;
+          }
           if (!resp.ok) continue;
 
           const body = (await resp.json()) as {
@@ -324,6 +352,8 @@ class MarketContextEngine {
                 ltp?: number;
                 open_price?: number;
                 prev_close_price?: number;
+                volume?: number;
+                atp?: number;
               };
             }>;
           };
@@ -339,6 +369,16 @@ class MarketContextEngine {
               if (this.updateQuote(sym, ltp, openPrice, prevClose)) {
                 updatedCount += 1;
               }
+              if (Number.isFinite(ltp) && ltp > 0) {
+                restTicks.push({
+                  symbol: sym,
+                  ltp,
+                  open_price: openPrice,
+                  prev_close_price: prevClose,
+                  vol_traded_today: Number(v.volume ?? 0),
+                  avg_trade_price: Number(v.atp ?? 0),
+                });
+              }
             }
           }
         } catch {
@@ -346,9 +386,14 @@ class MarketContextEngine {
         }
       }
 
+      this.lastRestFetchMs = Date.now();
+      const clock = getIstClock();
+      if (restTicks.length > 0) {
+        liveMarketHub.ingestRestTicks(restTicks, clock);
+      }
+
       if (updatedCount > 0) {
-        const clock = getIstClock();
-        if (this.dataSource !== 'LIVE_WS') {
+        if (this.dataSource !== 'LIVE_WS' || !liveMarketHub.getStatus().socketConnected) {
           this.dataSource = 'FYERS_REST';
         }
         this.maybeCapturePreOpenBreadth(clock);

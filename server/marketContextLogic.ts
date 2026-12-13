@@ -1,3 +1,5 @@
+import type { FyersPlanTier } from './types.ts';
+
 export type SectorKey =
   | 'NIFTYBANK'
   | 'NIFTYIT'
@@ -268,6 +270,83 @@ export function computeBreadthCounts(
 
 export function isInPreOpenCaptureWindow(minuteOfDayIst: number): boolean {
   return minuteOfDayIst >= 9 * 60 + 8 && minuteOfDayIst <= 9 * 60 + 14;
+}
+
+export const STANDARD_WS_SYMBOL_CAP = 100;
+export const PRIME_WS_SYMBOL_CAP = 5000;
+
+/**
+ * Returns the WebSocket subscription list allowed for the active Fyers plan tier.
+ * On STANDARD (free), WebSocket is strictly capped at <=100 symbols (subscribing only to
+ * the 13 sector indices for real-time Heat Map tiles while F&O equities stream via REST).
+ */
+export function getSocketSubscriptionSymbols(
+  planTier: FyersPlanTier,
+  fnoSymbols: readonly string[],
+  sectorSymbols: readonly string[],
+): string[] {
+  if (planTier === 'PRIME') {
+    return Array.from(new Set([...fnoSymbols, ...sectorSymbols])).slice(0, PRIME_WS_SYMBOL_CAP);
+  }
+  return Array.from(new Set(sectorSymbols)).slice(0, STANDARD_WS_SYMBOL_CAP);
+}
+
+/**
+ * After 09:30:30 IST on weekdays, Screener 1/2/3 scans are locked for the day and only
+ * the Sector Heat Map & Breadth (`market_context`) require continued live updates.
+ */
+export function isHeatMapOnlyWindow(isWeekday: boolean, secondOfDayIst: number): boolean {
+  if (!isWeekday) return false;
+  return (
+    secondOfDayIst > 9 * 3600 + 30 * 60 + 30 &&
+    secondOfDayIst <= 15 * 3600 + 30 * 60 + 30
+  );
+}
+
+export interface QuotePollPolicy {
+  mode: 'PRE_OPEN' | 'OPENING_15M' | 'HEATMAP_ONLY' | 'OFF';
+  intervalMs: number;
+}
+
+/**
+ * Determines the REST `/data/quotes` polling cadence across pre-open, first-15m scan,
+ * and post-15m Heat Map phases while staying well inside Standard 50 req/min & 5,000 req/day limits.
+ */
+export function getQuotePollPolicy(params: {
+  isWeekday: boolean;
+  secondOfDay: number;
+  planTier: FyersPlanTier;
+  socketConnected: boolean;
+}): QuotePollPolicy {
+  const { isWeekday, secondOfDay, planTier, socketConnected } = params;
+  if (!isWeekday) {
+    return { mode: 'OFF', intervalMs: 0 };
+  }
+
+  // 09:08:00 .. 09:14:59 IST -> pre-open breadth + preOpenVol baseline
+  if (secondOfDay >= 9 * 3600 + 8 * 60 && secondOfDay < 9 * 3600 + 15 * 60) {
+    return { mode: 'PRE_OPEN', intervalMs: 15_000 };
+  }
+
+  // 09:15:00 .. 09:30:30 IST -> first 15m Screener 1/2/3 + Heat Map
+  if (secondOfDay >= 9 * 3600 + 15 * 60 && secondOfDay <= 9 * 3600 + 30 * 60 + 30) {
+    if (planTier === 'PRIME' && socketConnected) {
+      return { mode: 'OPENING_15M', intervalMs: 60_000 };
+    }
+    // 5 batches per sweep every 8s = 37.5 req/min (safely under 45/min limiter & 50/min Fyers cap)
+    return { mode: 'OPENING_15M', intervalMs: 8_000 };
+  }
+
+  // 09:30:31 .. 15:30:30 IST -> Heat Map & Breadth only
+  if (secondOfDay > 9 * 3600 + 30 * 60 + 30 && secondOfDay <= 15 * 3600 + 30 * 60 + 30) {
+    if (planTier === 'PRIME' && socketConnected) {
+      return { mode: 'HEATMAP_ONLY', intervalMs: 120_000 };
+    }
+    // 5 batches per sweep every 45s = 6.67 req/min (~2,400 req over 6h)
+    return { mode: 'HEATMAP_ONLY', intervalMs: 45_000 };
+  }
+
+  return { mode: 'OFF', intervalMs: 0 };
 }
 
 export function computePreOpenSnapshot(

@@ -390,7 +390,17 @@ class SyncEngine {
 
       for (let boundaryShift = 0; boundaryShift <= 2; boundaryShift++) {
         const acquired = await rateLimiter.acquireSlot(() => this.state.jobState === 'STOPPING');
-        if (!acquired) return 'OK';
+        if (!acquired) {
+          if (rateLimiter.isDailyQuotaExhausted()) {
+            telemetry.log(
+              'ERROR',
+              'Daily Fyers API quota limit reached. Stopping sync queue to protect account.',
+              symbol,
+            );
+            this.state.jobState = 'STOPPING';
+          }
+          return 'OK';
+        }
 
         telemetry.log(
           'CHUNK',
