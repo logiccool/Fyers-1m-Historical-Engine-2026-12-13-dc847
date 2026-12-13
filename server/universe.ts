@@ -44,6 +44,7 @@ export async function refreshFnoUniverse(): Promise<{
   const updatedAt = new Date().toISOString();
   writeUniverseCache(entries, updatedAt);
   marketContextEngine.reloadUniverse();
+  void marketContextEngine.refreshFromFyersQuotes(true);
 
   telemetry.log(
     'SUCCESS',

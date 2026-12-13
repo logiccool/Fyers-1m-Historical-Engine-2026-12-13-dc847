@@ -281,7 +281,9 @@ class MarketContextEngine {
     }
 
     const nowMs = Date.now();
-    if (!force && this.quotes.size > 0 && nowMs - this.lastRestFetchMs < 60_000) {
+    const missingEquities =
+      this.activeUnderlyings.size > 0 && this.quotes.size <= SECTOR_DEFINITIONS.length;
+    if (!force && !missingEquities && this.quotes.size > 0 && nowMs - this.lastRestFetchMs < 60_000) {
       return false;
     }
 
