@@ -1,5 +1,24 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { FyersPlanTier, RateLimiterSnapshot } from './types.ts';
 import { getEnvConfig } from './config.ts';
+import { DATA_ROOT, atomicWriteJsonSync, readJsonSafe } from './storage.ts';
+
+const DEFAULT_RATE_LIMITER_STATE_PATH = path.join(
+  DATA_ROOT,
+  'cache',
+  'rate_limiter_state.json',
+);
+
+interface PersistedRateLimiterState {
+  date_key: string;
+  daily_count: number;
+  updated_at: string;
+}
+
+function getIstDateKey(nowMs: number): string {
+  return new Date(nowMs + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -12,6 +31,15 @@ export class FyersRateLimiter {
   private dailyResetDateKey = '';
   private backoffUntilEpoch: number | null = null;
   private backoffReason: string | null = null;
+  private loadedFromDisk = false;
+  private dirty = false;
+  private lastPersistMs = 0;
+  private flushTimer: NodeJS.Timeout | null = null;
+  private readonly statePath: string | null;
+
+  constructor(statePath: string | null = DEFAULT_RATE_LIMITER_STATE_PATH) {
+    this.statePath = statePath;
+  }
 
   private getLimits(): {
     planTier: FyersPlanTier;
@@ -36,16 +64,86 @@ export class FyersRateLimiter {
     };
   }
 
+  private loadIfNeeded(todayKey: string): void {
+    if (this.loadedFromDisk) return;
+    this.loadedFromDisk = true;
+    if (!this.statePath) return;
+
+    try {
+      const saved =
+        this.statePath === DEFAULT_RATE_LIMITER_STATE_PATH
+          ? readJsonSafe<PersistedRateLimiterState>(this.statePath)
+          : fs.existsSync(this.statePath)
+            ? (JSON.parse(fs.readFileSync(this.statePath, 'utf8')) as PersistedRateLimiterState)
+            : null;
+      if (
+        saved &&
+        saved.date_key === todayKey &&
+        typeof saved.daily_count === 'number' &&
+        Number.isFinite(saved.daily_count) &&
+        saved.daily_count >= 0
+      ) {
+        this.dailyResetDateKey = saved.date_key;
+        this.dailyCount = Math.floor(saved.daily_count);
+      }
+    } catch {
+      // Ignore corrupt/missing persisted state and start fresh
+    }
+  }
+
+  public flushSync(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (!this.dirty || !this.statePath || !this.dailyResetDateKey) return;
+
+    const payload: PersistedRateLimiterState = {
+      date_key: this.dailyResetDateKey,
+      daily_count: this.dailyCount,
+      updated_at: new Date().toISOString(),
+    };
+    try {
+      if (this.statePath === DEFAULT_RATE_LIMITER_STATE_PATH) {
+        atomicWriteJsonSync(this.statePath, payload, false);
+      } else {
+        fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
+        fs.writeFileSync(this.statePath, JSON.stringify(payload), 'utf8');
+      }
+      this.dirty = false;
+      this.lastPersistMs = Date.now();
+    } catch {
+      // Ignore transient disk write errors
+    }
+  }
+
+  private schedulePersist(nowMs: number, immediate = false): void {
+    if (!this.statePath) return;
+    this.dirty = true;
+    if (immediate || nowMs - this.lastPersistMs >= 2000) {
+      this.flushSync();
+      return;
+    }
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushSync();
+      }, 1500);
+      this.flushTimer.unref?.();
+    }
+  }
+
   private prune(nowMs: number): void {
     const oneSecAgo = nowMs - 1000;
     const oneMinAgo = nowMs - 60_000;
     this.secondTimestamps = this.secondTimestamps.filter((ts) => ts > oneSecAgo);
     this.minuteTimestamps = this.minuteTimestamps.filter((ts) => ts > oneMinAgo);
 
-    const todayKey = new Date(nowMs + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+    const todayKey = getIstDateKey(nowMs);
+    this.loadIfNeeded(todayKey);
     if (todayKey !== this.dailyResetDateKey) {
       this.dailyResetDateKey = todayKey;
       this.dailyCount = 0;
+      this.schedulePersist(nowMs, true);
     }
 
     if (this.backoffUntilEpoch !== null && nowMs / 1000 >= this.backoffUntilEpoch) {
@@ -57,6 +155,7 @@ export class FyersRateLimiter {
   public triggerBackoff(seconds: number, reason: string): void {
     this.backoffUntilEpoch = Math.floor(Date.now() / 1000) + seconds;
     this.backoffReason = reason;
+    this.flushSync();
   }
 
   public clearBackoff(): void {
@@ -64,21 +163,21 @@ export class FyersRateLimiter {
     this.backoffReason = null;
   }
 
-  public isDailyQuotaExhausted(): boolean {
-    const nowMs = Date.now();
+  public isDailyQuotaExhausted(nowMs = Date.now()): boolean {
     this.prune(nowMs);
     const { dailyLimit } = this.getLimits();
     return this.dailyCount >= dailyLimit;
   }
 
-  public async acquireSlot(shouldAbort: () => boolean): Promise<boolean> {
+  public async acquireSlot(shouldAbort: () => boolean, nowMsOverride?: number): Promise<boolean> {
     while (!shouldAbort()) {
-      const nowMs = Date.now();
+      const nowMs = nowMsOverride ?? Date.now();
       this.prune(nowMs);
       const { maxPerSec, maxPerMin, dailyLimit } = this.getLimits();
 
       if (this.dailyCount >= dailyLimit) {
         this.backoffReason = `Daily API quota limit (${dailyLimit.toLocaleString()}) reached`;
+        this.flushSync();
         return false;
       }
 
@@ -105,13 +204,13 @@ export class FyersRateLimiter {
       this.secondTimestamps.push(nowMs);
       this.minuteTimestamps.push(nowMs);
       this.dailyCount += 1;
+      this.schedulePersist(nowMs);
       return true;
     }
     return false;
   }
 
-  public getSnapshot(): RateLimiterSnapshot {
-    const nowMs = Date.now();
+  public getSnapshot(nowMs = Date.now()): RateLimiterSnapshot {
     this.prune(nowMs);
     const { planTier, maxPerSec, maxPerMin, dailyLimit } = this.getLimits();
     return {
@@ -129,3 +228,16 @@ export class FyersRateLimiter {
 }
 
 export const rateLimiter = new FyersRateLimiter();
+
+const flushOnExit = (): void => {
+  rateLimiter.flushSync();
+};
+process.once('beforeExit', flushOnExit);
+process.once('SIGINT', () => {
+  rateLimiter.flushSync();
+  process.exit(0);
+});
+process.once('SIGTERM', () => {
+  rateLimiter.flushSync();
+  process.exit(0);
+});
