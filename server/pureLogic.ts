@@ -429,3 +429,37 @@ export function diagnoseFyersError(
     actionableFix: 'Inspect credentials/network and click "Retry Failed Stocks".',
   };
 }
+
+/**
+ * Returns the UTC epoch seconds for an IST date string (`YYYY-MM-DD`) at the given IST HH:MM.
+ */
+export function getIstDateTimeEpoch(dateKey: string, hour: number, minute: number): number {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const utcMs = Date.UTC(y, m - 1, d, hour, minute, 0) - IST_OFFSET_SEC * 1000;
+  return Math.floor(utcMs / 1000);
+}
+
+/**
+ * Determines whether a late-start / post-09:30 IST Delta Sync catch-up should run automatically
+ * so Screeners 1–3 populate today's opening breakouts even when the app starts after 09:30 IST.
+ */
+export function shouldTriggerLateStartCatchup(params: {
+  isWeekday: boolean;
+  secondOfDayIst: number;
+  hasAuthToken: boolean;
+  jobState: 'IDLE' | 'RUNNING' | 'PAUSED' | 'STOPPING';
+  alreadyTriggeredToday: boolean;
+  dailyRequestsUsed: number;
+  dailyHardCap: number;
+  universeCount: number;
+  syncedTodayCount: number;
+}): boolean {
+  if (!params.isWeekday) return false;
+  if (params.secondOfDayIst < 9 * 3600 + 30 * 60 + 30) return false;
+  if (!params.hasAuthToken) return false;
+  if (params.jobState !== 'IDLE') return false;
+  if (params.alreadyTriggeredToday) return false;
+  if (params.dailyRequestsUsed >= params.dailyHardCap) return false;
+  if (params.universeCount <= 0) return false;
+  return params.syncedTodayCount < Math.floor(params.universeCount * 0.9);
+}

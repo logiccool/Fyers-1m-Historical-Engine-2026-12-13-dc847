@@ -10,10 +10,12 @@ import {
   diagnoseFyersError,
   generateTotp,
   getClampedRangeToEpoch,
+  getIstDateTimeEpoch,
   isRegularNseSessionCandle,
   mergeAndDedupeCandles,
   normalizeFyersAppId,
   parseFyersCsvUniverse,
+  shouldTriggerLateStartCatchup,
   splitDateRangeChunks,
 } from './pureLogic.ts';
 import type { CandleTuple } from './types.ts';
@@ -170,5 +172,30 @@ test('diagnoseFyersError classifies -50 (HTTP 422) and -360 (HTTP 429) clearly',
 
   const diag360 = diagnoseFyersError(429, -360, 'Standard plan limit');
   assert.match(diag360.diagnosis, /rate limit/i);
+});
+
+test('shouldTriggerLateStartCatchup triggers only post-09:30 weekdays when today data is missing', () => {
+  const base = {
+    isWeekday: true,
+    secondOfDayIst: 10 * 3600,
+    hasAuthToken: true,
+    jobState: 'IDLE' as const,
+    alreadyTriggeredToday: false,
+    dailyRequestsUsed: 150,
+    dailyHardCap: 4400,
+    universeCount: 218,
+    syncedTodayCount: 0,
+  };
+
+  assert.equal(shouldTriggerLateStartCatchup(base), true);
+  assert.equal(shouldTriggerLateStartCatchup({ ...base, isWeekday: false }), false);
+  assert.equal(shouldTriggerLateStartCatchup({ ...base, secondOfDayIst: 9 * 3600 + 20 * 60 }), false);
+  assert.equal(shouldTriggerLateStartCatchup({ ...base, hasAuthToken: false }), false);
+  assert.equal(shouldTriggerLateStartCatchup({ ...base, alreadyTriggeredToday: true }), false);
+  assert.equal(shouldTriggerLateStartCatchup({ ...base, syncedTodayCount: 210 }), false);
+  assert.equal(shouldTriggerLateStartCatchup({ ...base, dailyRequestsUsed: 4400 }), false);
+
+  const ep = getIstDateTimeEpoch('2026-12-14', 9, 29);
+  assert.equal(ep, Math.floor(Date.UTC(2026, 11, 14, 3, 59, 0) / 1000));
 });
 

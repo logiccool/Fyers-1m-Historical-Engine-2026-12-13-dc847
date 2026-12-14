@@ -188,6 +188,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     await exchangeAuthCodeForToken(authCode, 'oauth');
     liveMarketHub.nudge();
     void marketContextEngine.refreshFromFyersQuotes(true);
+    syncEngine.maybeTriggerLateStartCatchup();
     telemetry.emitStatus(buildStatusPayload());
     res.type('html').send(renderOAuthCallbackHtml(true));
   } catch (err) {
@@ -212,6 +213,7 @@ app.post('/api/auth/totp-refresh', async (_req, res) => {
     const record = await performHeadlessTotpLogin();
     liveMarketHub.nudge();
     void marketContextEngine.refreshFromFyersQuotes(true);
+    syncEngine.maybeTriggerLateStartCatchup();
     telemetry.emitStatus(buildStatusPayload());
     res.json({
       ok: true,
@@ -365,6 +367,7 @@ async function startServer(): Promise<void> {
       } catch {
         // Warm-up failure handled on next request
       }
+      syncEngine.maybeTriggerLateStartCatchup();
     }, 500);
   });
 }

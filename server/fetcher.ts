@@ -17,8 +17,11 @@ import {
   computeTargetStartEpoch,
   detectSplitAnomaly,
   diagnoseFyersError,
+  epochToIstParts,
   getClampedRangeToEpoch,
+  getIstDateTimeEpoch,
   isRegularNseSessionCandle,
+  shouldTriggerLateStartCatchup,
   splitDateRangeChunks,
 } from './pureLogic.ts';
 import { rateLimiter } from './rateLimiter.ts';
@@ -73,6 +76,7 @@ class SyncEngine {
   };
 
   private onStateChanged?: () => void;
+  private lateCatchupDateKey: string | null = null;
 
   public setStateListener(listener: () => void): void {
     this.onStateChanged = listener;
@@ -214,6 +218,74 @@ class SyncEngine {
     return { queued: targets.length };
   }
 
+  /**
+   * If the app starts or authenticates after 09:30:30 IST on a weekday and today's
+   * opening candles are not yet in `data/1m/`, automatically triggers a Delta Sync
+   * once per day so Screener 1/2/3 and Super Screen populate without manual clicks.
+   */
+  public maybeTriggerLateStartCatchup(): boolean {
+    const nowMs = Date.now();
+    const istDate = new Date(nowMs + (5 * 3600 + 30 * 60) * 1000);
+    const weekday = istDate.getUTCDay();
+    const isWeekday = weekday >= 1 && weekday <= 5;
+    const dateKey = istDate.toISOString().slice(0, 10);
+    const secondOfDayIst =
+      istDate.getUTCHours() * 3600 + istDate.getUTCMinutes() * 60 + istDate.getUTCSeconds();
+
+    const auth = getAuthState();
+    const { planTier } = getEnvConfig();
+    const snap = rateLimiter.getSnapshot();
+    const dailyHardCap = planTier === 'PRIME' ? 90000 : 4400;
+    const { entries } = getCachedUniverse();
+    const today0929Epoch = getIstDateTimeEpoch(dateKey, 9, 29);
+
+    let syncedTodayCount = 0;
+    const staleTargets: string[] = [];
+    for (const entry of entries) {
+      const m = readManifest(entry.symbol);
+      const hasOpening = Boolean(m?.latest_epoch && m.latest_epoch >= today0929Epoch);
+      let syncedPostOpenToday = false;
+      if (!hasOpening && m?.last_synced_at) {
+        const syncedMs = Date.parse(m.last_synced_at);
+        if (Number.isFinite(syncedMs)) {
+          const parts = epochToIstParts(Math.floor(syncedMs / 1000));
+          if (parts.dateKey === dateKey && parts.hour * 60 + parts.minute >= 9 * 60 + 30) {
+            syncedPostOpenToday = true;
+          }
+        }
+      }
+      if (hasOpening || syncedPostOpenToday) {
+        syncedTodayCount += 1;
+      } else {
+        staleTargets.push(entry.symbol);
+      }
+    }
+
+    const shouldRun = shouldTriggerLateStartCatchup({
+      isWeekday,
+      secondOfDayIst,
+      hasAuthToken: Boolean(auth.token && auth.status !== 'DISCONNECTED' && auth.status !== 'EXPIRED'),
+      jobState: this.state.jobState,
+      alreadyTriggeredToday: this.lateCatchupDateKey === dateKey,
+      dailyRequestsUsed: snap.daily_requests_used,
+      dailyHardCap,
+      universeCount: entries.length,
+      syncedTodayCount,
+    });
+
+    if (!shouldRun || staleTargets.length === 0) {
+      return false;
+    }
+
+    this.lateCatchupDateKey = dateKey;
+    telemetry.log(
+      'INFO',
+      `Late start detected after 09:30:30 IST — auto-running Delta Sync for ${staleTargets.length} stock(s) to populate today's Screeners 1–3.`,
+    );
+    this.startSync('delta', staleTargets);
+    return true;
+  }
+
   public control(action: SyncControlAction): SyncJobState {
     if (action === 'pause' && this.state.jobState === 'RUNNING') {
       this.state.jobState = 'PAUSED';
@@ -296,6 +368,7 @@ class SyncEngine {
           rebuildScreener2Matrix(true);
           rebuildScreener3DailyMatrix(true);
           screener3LiveEngine.refreshBaselines();
+          superScreenEngine.hydrateLateStartFromShards();
           if (syncedCount > 0) {
             void superScreenEngine.triggerEodScan();
           }

@@ -12,6 +12,7 @@ import { loadCachedHotlist, runEodInstitutionalScan } from './eodInstitutional.t
 import { telemetry } from './events.ts';
 import { futuresMapper } from './futuresMapper.ts';
 import {
+  computeIntradayStructure,
   trackerToIntradayStructure,
   updateLiveIntradayTracker,
   type LiveIntradayTracker,
@@ -19,10 +20,12 @@ import {
 import { getIstClock, liveMarketHub, type IstClock } from './liveMarketHub.ts';
 import { marketContextEngine } from './marketContext.ts';
 import { loadCachedMorningNews, refreshMorningNews } from './newsScraper.ts';
+import { epochToIstParts } from './pureLogic.ts';
 import { rateLimiter } from './rateLimiter.ts';
 import { screener1LiveEngine } from './screener1Live.ts';
 import { screener2LiveEngine } from './screener2Live.ts';
 import { screener3LiveEngine } from './screener3Live.ts';
+import { listMonthlyShardFiles, readMonthlyShard } from './storage.ts';
 import {
   DEFAULT_SUPERSCREEN_CONFIG,
   evaluateInstitutionalSetup,
@@ -68,6 +71,7 @@ class SuperScreenEngine {
     this.hotlist = loadCachedHotlist();
     this.morningNews = loadCachedMorningNews();
     futuresMapper.reload();
+    this.hydrateLateStartFromShards();
 
     liveMarketHub.registerConsumer({
       id: 'super_screen',
@@ -280,6 +284,62 @@ class SuperScreenEngine {
       this.recalculate();
     } finally {
       this.oiPollInFlight = false;
+    }
+  }
+
+  public hydrateLateStartFromShards(): void {
+    const clock = getIstClock();
+    if (!clock.isWeekday || clock.secondOfDay < 9 * 3600 + 30 * 60) return;
+
+    const todayKey = clock.dateKey;
+    const monthKey = todayKey.slice(0, 7);
+    const { entries } = getCachedUniverse();
+    let hydrated = 0;
+
+    for (const entry of entries) {
+      const existing = this.trackers.get(entry.symbol);
+      if (existing && existing.dateKey === todayKey && existing.orb15Locked && existing.orb15High !== null) {
+        continue;
+      }
+
+      const files = listMonthlyShardFiles(entry.symbol);
+      if (!files.includes(`${monthKey}.json`)) continue;
+      const candles = readMonthlyShard(entry.symbol, monthKey);
+      const todayBars = candles.filter((c) => epochToIstParts(c[0]).dateKey === todayKey);
+      if (todayBars.length === 0) continue;
+
+      const s = computeIntradayStructure(
+        entry.symbol,
+        todayBars,
+        existing?.ltp ?? null,
+        existing?.vwap ?? null,
+      );
+      if (!s) continue;
+
+      this.trackers.set(entry.symbol, {
+        symbol: entry.symbol,
+        dateKey: todayKey,
+        sessionOpen: s.session_open,
+        ltp: s.ltp,
+        dayHigh: s.day_high,
+        dayLow: s.day_low,
+        vwap: s.vwap,
+        orb15High: s.orb15_high,
+        orb15Low: s.orb15_low,
+        orb15Locked: s.orb15_locked,
+        current5mBucketIdx: existing?.current5mBucketIdx ?? null,
+        current5mHigh: s.last_5m_high ?? s.ltp,
+        current5mLow: s.last_5m_low ?? s.ltp,
+        current5mClose: s.last_5m_close ?? s.ltp,
+        last5mHigh: s.last_5m_high,
+        last5mLow: s.last_5m_low,
+        last5mClose: s.last_5m_close,
+      });
+      hydrated += 1;
+    }
+
+    if (hydrated > 0) {
+      this.recalculate();
     }
   }
 
