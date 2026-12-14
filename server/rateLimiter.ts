@@ -36,6 +36,7 @@ export class FyersRateLimiter {
   private lastPersistMs = 0;
   private flushTimer: NodeJS.Timeout | null = null;
   private readonly statePath: string | null;
+  private highPriorityWaiters = 0;
 
   constructor(statePath: string | null = DEFAULT_RATE_LIMITER_STATE_PATH) {
     this.statePath = statePath;
@@ -169,45 +170,63 @@ export class FyersRateLimiter {
     return this.dailyCount >= dailyLimit;
   }
 
-  public async acquireSlot(shouldAbort: () => boolean, nowMsOverride?: number): Promise<boolean> {
-    while (!shouldAbort()) {
-      const nowMs = nowMsOverride ?? Date.now();
-      this.prune(nowMs);
-      const { maxPerSec, maxPerMin, dailyLimit } = this.getLimits();
-
-      if (this.dailyCount >= dailyLimit) {
-        this.backoffReason = `Daily API quota limit (${dailyLimit.toLocaleString()}) reached`;
-        this.flushSync();
-        return false;
-      }
-
-      if (this.backoffUntilEpoch !== null) {
-        const waitMs = Math.max(250, this.backoffUntilEpoch * 1000 - nowMs);
-        await sleep(Math.min(waitMs, 1000));
-        continue;
-      }
-
-      if (this.secondTimestamps.length >= maxPerSec) {
-        const oldestSec = this.secondTimestamps[0];
-        const waitMs = Math.max(50, oldestSec + 1100 - nowMs);
-        await sleep(waitMs);
-        continue;
-      }
-
-      if (this.minuteTimestamps.length >= maxPerMin) {
-        const oldestMin = this.minuteTimestamps[0];
-        const waitMs = Math.max(150, Math.min(1000, oldestMin + 60_200 - nowMs));
-        await sleep(waitMs);
-        continue;
-      }
-
-      this.secondTimestamps.push(nowMs);
-      this.minuteTimestamps.push(nowMs);
-      this.dailyCount += 1;
-      this.schedulePersist(nowMs);
-      return true;
+  public async acquireSlot(
+    shouldAbort: () => boolean,
+    nowMsOverride?: number,
+    priority: 'high' | 'normal' = 'normal',
+  ): Promise<boolean> {
+    if (priority === 'high') {
+      this.highPriorityWaiters += 1;
     }
-    return false;
+    try {
+      while (!shouldAbort()) {
+        const nowMs = nowMsOverride ?? Date.now();
+        this.prune(nowMs);
+        const { maxPerSec, maxPerMin, dailyLimit } = this.getLimits();
+
+        if (this.dailyCount >= dailyLimit) {
+          this.backoffReason = `Daily API quota limit (${dailyLimit.toLocaleString()}) reached`;
+          this.flushSync();
+          return false;
+        }
+
+        if (this.backoffUntilEpoch !== null) {
+          const waitMs = Math.max(250, this.backoffUntilEpoch * 1000 - nowMs);
+          await sleep(Math.min(waitMs, 1000));
+          continue;
+        }
+
+        if (priority === 'normal' && this.highPriorityWaiters > 0) {
+          await sleep(150);
+          continue;
+        }
+
+        if (this.secondTimestamps.length >= maxPerSec) {
+          const oldestSec = this.secondTimestamps[0];
+          const waitMs = Math.max(50, oldestSec + 1100 - nowMs);
+          await sleep(waitMs);
+          continue;
+        }
+
+        if (this.minuteTimestamps.length >= maxPerMin) {
+          const oldestMin = this.minuteTimestamps[0];
+          const waitMs = Math.max(150, Math.min(1000, oldestMin + 60_200 - nowMs));
+          await sleep(waitMs);
+          continue;
+        }
+
+        this.secondTimestamps.push(nowMs);
+        this.minuteTimestamps.push(nowMs);
+        this.dailyCount += 1;
+        this.schedulePersist(nowMs);
+        return true;
+      }
+      return false;
+    } finally {
+      if (priority === 'high') {
+        this.highPriorityWaiters = Math.max(0, this.highPriorityWaiters - 1);
+      }
+    }
   }
 
   public getSnapshot(nowMs = Date.now()): RateLimiterSnapshot {

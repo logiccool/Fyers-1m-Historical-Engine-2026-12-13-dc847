@@ -175,8 +175,12 @@ class MarketContextEngine {
     prevClose: number,
   ): boolean {
     const key = resolveContextSymbolKey(rawSymbol);
-    const metrics = computeQuoteMetrics(ltp, openPrice, prevClose);
-    if (!key || !metrics) return false;
+    if (!key) return false;
+    const existing = this.quotes.get(key);
+    const effOpen = Number.isFinite(openPrice) && openPrice > 0 ? openPrice : (existing?.open ?? 0);
+    const effPrev = Number.isFinite(prevClose) && prevClose > 0 ? prevClose : (existing?.prev_close ?? 0);
+    const metrics = computeQuoteMetrics(ltp, effOpen, effPrev);
+    if (!metrics) return false;
     this.quotes.set(key, metrics);
     return true;
   }
@@ -304,7 +308,7 @@ class MarketContextEngine {
       const restTicks: Array<Record<string, unknown>> = [];
 
       for (let i = 0; i < symbols.length; i += 50) {
-        const acquired = await rateLimiter.acquireSlot(() => false);
+        const acquired = await rateLimiter.acquireSlot(() => false, undefined, 'high');
         if (!acquired) {
           if (rateLimiter.isDailyQuotaExhausted()) {
             telemetry.log(

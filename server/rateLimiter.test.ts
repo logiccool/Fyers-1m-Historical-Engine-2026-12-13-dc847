@@ -57,3 +57,22 @@ test('FyersRateLimiter stops acquiring slots once daily quota is exhausted', asy
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('FyersRateLimiter gives high priority callers (Heat Map) precedence over normal sync', async () => {
+  const limiter = new FyersRateLimiter(null);
+  // Fill the 4 req/sec window so both callers must wait for the next 1s slice
+  for (let i = 0; i < 4; i++) {
+    assert.equal(await limiter.acquireSlot(() => false, undefined, 'normal'), true);
+  }
+
+  const order: string[] = [];
+  const pNormal = limiter.acquireSlot(() => false, undefined, 'normal').then((ok) => {
+    if (ok) order.push('normal');
+  });
+  const pHigh = limiter.acquireSlot(() => false, undefined, 'high').then((ok) => {
+    if (ok) order.push('high');
+  });
+
+  await Promise.all([pNormal, pHigh]);
+  assert.equal(order[0], 'high');
+});

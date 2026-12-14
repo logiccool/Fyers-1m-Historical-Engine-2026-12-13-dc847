@@ -242,7 +242,7 @@ class SuperScreenEngine {
         const futInfo = futuresMapper.getFutInfo(und);
         if (!futInfo) continue;
 
-        const acquired = await rateLimiter.acquireSlot(() => false);
+        const acquired = await rateLimiter.acquireSlot(() => false, undefined, 'high');
         if (!acquired) break;
 
         try {
