@@ -26,6 +26,7 @@ import { clearScreener1HistoryCache } from './screener1History.ts';
 import { clearScreener2MatrixCache, rebuildScreener2Matrix } from './screener2History.ts';
 import { clearScreener3DailyCache, rebuildScreener3DailyMatrix } from './screener3History.ts';
 import { screener3LiveEngine } from './screener3Live.ts';
+import { superScreenEngine } from './superScreenEngine.ts';
 import {
   clearSymbolShards,
   createDefaultManifest,
@@ -285,6 +286,7 @@ class SyncEngine {
         this.notify();
       }
     } finally {
+      const syncedCount = this.state.completedCount;
       clearScreener1HistoryCache();
       clearScreener2MatrixCache();
       clearScreener3DailyCache();
@@ -294,6 +296,9 @@ class SyncEngine {
           rebuildScreener2Matrix(true);
           rebuildScreener3DailyMatrix(true);
           screener3LiveEngine.refreshBaselines();
+          if (syncedCount > 0) {
+            void superScreenEngine.triggerEodScan();
+          }
         } catch {
           // Rebuilt lazily on next dashboard request
         }

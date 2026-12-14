@@ -1,4 +1,5 @@
 import type { Screener3RulesConfig } from './screener3Types.ts';
+import type { SuperScreenConfig } from './superScreenTypes.ts';
 
 export type FyersPlanTier = 'STANDARD' | 'PRIME';
 
@@ -47,6 +48,7 @@ export interface ScreenerConfig {
   per_stock_overrides: Record<string, number>;
   screener2_min_turnover_cr?: number;
   screener3_rules?: Screener3RulesConfig;
+  superscreen_config?: SuperScreenConfig;
 }
 
 export interface StockRowView {

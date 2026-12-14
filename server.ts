@@ -41,6 +41,8 @@ import { screener2LiveEngine } from './server/screener2Live.ts';
 import { rebuildScreener3DailyMatrix } from './server/screener3History.ts';
 import { registerScreener3Routes } from './server/screener3Routes.ts';
 import { screener3LiveEngine } from './server/screener3Live.ts';
+import { registerSuperScreenRoutes } from './server/superScreenRoutes.ts';
+import { superScreenEngine } from './server/superScreenEngine.ts';
 import { ensureDataDirectories, getStorageSummary } from './server/storage.ts';
 import { getCachedUniverse, refreshFnoUniverse } from './server/universe.ts';
 
@@ -299,10 +301,11 @@ app.post('/api/errors/clear', (_req, res) => {
   res.json({ ok: true });
 });
 
-// Screener 1, 2 & 3 API Routes
+// Screener 1, 2, 3 & Super Screen API Routes
 registerScreener1Routes(app);
 registerScreener2Routes(app);
 registerScreener3Routes(app);
+registerSuperScreenRoutes(app);
 
 // Global Market Context & Sector Heatmap
 app.get('/api/market-context', (_req, res) => {
@@ -353,6 +356,7 @@ async function startServer(): Promise<void> {
     screener2LiveEngine.start();
     screener3LiveEngine.start();
     marketContextEngine.start();
+    superScreenEngine.start();
     setTimeout(() => {
       try {
         computeScreener1History(90, false);

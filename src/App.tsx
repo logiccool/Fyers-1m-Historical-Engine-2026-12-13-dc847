@@ -13,12 +13,15 @@ import type {
   Screener3DashboardPayload,
   Screener3RulesConfig,
   StockRowView,
+  SuperScreenConfig,
+  SuperScreenDashboardPayload,
   SystemStatusPayload,
 } from './types';
 import { SiteHeader } from './components/SiteHeader';
 import { MarketContextStrip } from './components/MarketContextStrip';
 import { SiteFooter } from './components/SiteFooter';
 import { HomePage } from './components/HomePage';
+import { SuperScreenPage } from './components/SuperScreenPage';
 import { Screener1Page } from './components/Screener1Page';
 import { Screener2Page } from './components/Screener2Page';
 import { Screener3Page } from './components/Screener3Page';
@@ -36,6 +39,7 @@ function getInitialTheme(): 'light' | 'dark' {
 }
 
 function getRouteFromPath(pathname: string): AppRoute {
+  if (pathname.startsWith('/screeners/super-screen')) return 'superscreen';
   if (pathname.startsWith('/screeners/opening-5m-volume')) return 'screener1';
   if (pathname.startsWith('/screeners/opening-15m-turnover')) return 'screener2';
   if (pathname.startsWith('/screeners/daily-20d-breakout')) return 'screener3';
@@ -44,6 +48,7 @@ function getRouteFromPath(pathname: string): AppRoute {
 }
 
 function getPathForRoute(route: AppRoute): string {
+  if (route === 'superscreen') return '/screeners/super-screen';
   if (route === 'screener1') return '/screeners/opening-5m-volume';
   if (route === 'screener2') return '/screeners/opening-15m-turnover';
   if (route === 'screener3') return '/screeners/daily-20d-breakout';
@@ -86,6 +91,12 @@ export default function App() {
   const [screener3Recomputing, setScreener3Recomputing] = useState<boolean>(false);
   const [screener3Days, setScreener3Days] = useState<number>(90);
   const [screener3FlashIds, setScreener3FlashIds] = useState<string[]>([]);
+
+  const [superScreenData, setSuperScreenData] = useState<SuperScreenDashboardPayload | null>(null);
+  const [superScreenLoading, setSuperScreenLoading] = useState<boolean>(true);
+  const [runningEodScan, setRunningEodScan] = useState<boolean>(false);
+  const [refreshingNews, setRefreshingNews] = useState<boolean>(false);
+  const [updatingSuperConfig, setUpdatingSuperConfig] = useState<boolean>(false);
 
   const [marketContext, setMarketContext] = useState<MarketContextPayload | null>(null);
   const [contextRefreshing, setContextRefreshing] = useState<boolean>(false);
@@ -253,6 +264,21 @@ export default function App() {
     }
   }, []);
 
+  const fetchSuperScreen = useCallback(async () => {
+    setSuperScreenLoading(true);
+    try {
+      const resp = await fetch('/api/superscreen', { credentials: 'include' });
+      if (resp.ok) {
+        const payload = (await resp.json()) as SuperScreenDashboardPayload;
+        setSuperScreenData(payload);
+      }
+    } catch {
+      // Handled gracefully
+    } finally {
+      setSuperScreenLoading(false);
+    }
+  }, []);
+
   const handleRefreshMarketContext = useCallback(async () => {
     setContextRefreshing(true);
     try {
@@ -275,7 +301,8 @@ export default function App() {
     void fetchAllData();
     void fetchScreener2(90);
     void fetchMarketContext();
-  }, [fetchAllData, fetchScreener2, fetchMarketContext]);
+    void fetchSuperScreen();
+  }, [fetchAllData, fetchScreener2, fetchMarketContext, fetchSuperScreen]);
 
   useEffect(() => {
     void fetchScreener1(screener1Days);
@@ -396,6 +423,90 @@ export default function App() {
       }
     } finally {
       setScreener3Recomputing(false);
+    }
+  };
+
+  const handleUpdateSuperConfig = async (partial: Partial<SuperScreenConfig>) => {
+    setUpdatingSuperConfig(true);
+    try {
+      const resp = await fetch('/api/superscreen/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(partial),
+      });
+      if (resp.ok) {
+        const payload = (await resp.json()) as SuperScreenDashboardPayload;
+        setSuperScreenData(payload);
+      }
+    } finally {
+      setUpdatingSuperConfig(false);
+    }
+  };
+
+  const handleRecalculateSuperScreen = async () => {
+    setSuperScreenLoading(true);
+    try {
+      const resp = await fetch('/api/superscreen/recalculate', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        const payload = (await resp.json()) as SuperScreenDashboardPayload;
+        setSuperScreenData(payload);
+      }
+    } finally {
+      setSuperScreenLoading(false);
+    }
+  };
+
+  const handleRunEodScan = async () => {
+    setRunningEodScan(true);
+    try {
+      const resp = await fetch('/api/eod/run', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        const payload = (await resp.json()) as SuperScreenDashboardPayload;
+        setSuperScreenData(payload);
+      }
+    } finally {
+      setRunningEodScan(false);
+    }
+  };
+
+  const handleUploadMto = async (rawText: string) => {
+    setRunningEodScan(true);
+    try {
+      const resp = await fetch('/api/eod/upload-mto', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        credentials: 'include',
+        body: rawText,
+      });
+      if (resp.ok) {
+        const payload = (await resp.json()) as SuperScreenDashboardPayload;
+        setSuperScreenData(payload);
+      }
+    } finally {
+      setRunningEodScan(false);
+    }
+  };
+
+  const handleRefreshNews = async () => {
+    setRefreshingNews(true);
+    try {
+      const resp = await fetch('/api/news/refresh', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (resp.ok) {
+        const payload = (await resp.json()) as SuperScreenDashboardPayload;
+        setSuperScreenData(payload);
+      }
+    } finally {
+      setRefreshingNews(false);
     }
   };
 
@@ -634,6 +745,15 @@ export default function App() {
       }
     });
 
+    es.addEventListener('superscreen_signal', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as SuperScreenDashboardPayload;
+        setSuperScreenData(payload);
+      } catch {
+        // Ignore
+      }
+    });
+
     return () => {
       es.close();
     };
@@ -867,6 +987,11 @@ export default function App() {
         screener2LiveStreaming={Boolean(screener2Data?.latest_session.is_live_streaming)}
         screener3Count={screener3Data ? screener3Data.latest_session.matches.length : null}
         screener3LiveStreaming={Boolean(screener3Data?.latest_session.is_live_streaming)}
+        superScreenCount={
+          superScreenData
+            ? superScreenData.active_trades.length || superScreenData.tomorrows_hotlist.picks.length
+            : null
+        }
         onConnectOAuth={() => void handleConnectOAuth()}
       />
 
@@ -908,6 +1033,23 @@ export default function App() {
             onConnectOAuth={() => void handleConnectOAuth()}
             onTotpRefresh={() => void handleTotpRefresh()}
             onDisconnect={() => void handleDisconnect()}
+          />
+        ) : route === 'superscreen' ? (
+          <SuperScreenPage
+            data={superScreenData}
+            loading={superScreenLoading}
+            runningEod={runningEodScan}
+            refreshingNews={refreshingNews}
+            updatingConfig={updatingSuperConfig}
+            sectorFilterLabel={selectedSectorLabel}
+            sectorUnderlyings={sectorUnderlyings}
+            inspectedSymbol={inspectedSymbol}
+            theme={theme}
+            onUpdateConfig={(partial) => void handleUpdateSuperConfig(partial)}
+            onRecalculate={() => void handleRecalculateSuperScreen()}
+            onRunEodScan={() => void handleRunEodScan()}
+            onUploadMto={(txt) => void handleUploadMto(txt)}
+            onRefreshNews={() => void handleRefreshNews()}
           />
         ) : route === 'screener1' ? (
           <Screener1Page

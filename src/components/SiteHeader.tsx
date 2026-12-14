@@ -14,6 +14,7 @@ interface SiteHeaderProps {
   screener2LiveStreaming: boolean;
   screener3Count: number | null;
   screener3LiveStreaming: boolean;
+  superScreenCount: number | null;
   onConnectOAuth: () => void;
 }
 
@@ -29,6 +30,7 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
   screener2LiveStreaming,
   screener3Count,
   screener3LiveStreaming,
+  superScreenCount,
   onConnectOAuth,
 }) => {
   const isConnected =
@@ -42,6 +44,12 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
     isLive?: boolean;
   }> = [
     { route: 'home', href: '/', label: 'Home' },
+    {
+      route: 'superscreen',
+      href: '/screeners/super-screen',
+      label: 'Super Screen',
+      badge: superScreenCount,
+    },
     {
       route: 'screener1',
       href: '/screeners/opening-5m-volume',

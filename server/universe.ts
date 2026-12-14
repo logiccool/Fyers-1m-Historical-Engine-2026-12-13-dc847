@@ -7,6 +7,7 @@ import {
   writeUniverseCache,
 } from './storage.ts';
 import { telemetry } from './events.ts';
+import { futuresMapper } from './futuresMapper.ts';
 import { marketContextEngine } from './marketContext.ts';
 
 const NSE_FO_CSV_URL = 'https://public.fyers.in/sym_details/NSE_FO.csv';
@@ -43,6 +44,7 @@ export async function refreshFnoUniverse(): Promise<{
   const archived = archiveExcludedSymbols(activeSet);
   const updatedAt = new Date().toISOString();
   writeUniverseCache(entries, updatedAt);
+  futuresMapper.reload();
   marketContextEngine.reloadUniverse();
   void marketContextEngine.refreshFromFyersQuotes(true);
 

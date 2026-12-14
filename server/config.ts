@@ -1,7 +1,9 @@
 import type { FyersPlanTier, ScreenerConfig } from './types.ts';
 import type { Screener3RulesConfig } from './screener3Types.ts';
+import type { SuperScreenConfig } from './superScreenTypes.ts';
 import { normalizeFyersAppId } from './pureLogic.ts';
 import { DEFAULT_SCREENER3_RULES, sanitizeScreener3Rules } from './screener3Logic.ts';
+import { DEFAULT_SUPERSCREEN_CONFIG, sanitizeSuperScreenConfig } from './superScreenLogic.ts';
 import {
   ensureDataDirectories,
   readScreenerConfig,
@@ -147,4 +149,20 @@ export function getEffectiveLookbackDays(symbol: string, cfg?: ScreenerConfig): 
   const { lookbackCapDays } = getEnvConfig();
   const raw = config.per_stock_overrides[symbol] ?? config.global_default_lookback_days;
   return Math.max(1, Math.min(raw, lookbackCapDays));
+}
+
+export function getSuperScreenConfig(): SuperScreenConfig {
+  const cfg = getScreenerConfig();
+  return sanitizeSuperScreenConfig(cfg.superscreen_config);
+}
+
+export function updateSuperScreenConfig(partial: Partial<SuperScreenConfig>): ScreenerConfig {
+  const current = getScreenerConfig();
+  const base = sanitizeSuperScreenConfig(current.superscreen_config);
+  const next: ScreenerConfig = {
+    ...current,
+    superscreen_config: sanitizeSuperScreenConfig(partial, base),
+  };
+  writeScreenerConfig(next);
+  return next;
 }

@@ -249,23 +249,25 @@ class LiveMarketHub {
     const clock = getIstClock();
     const heatMapOnly = isHeatMapOnlyWindow(clock.isWeekday, clock.secondOfDay);
     for (const consumer of this.consumers.values()) {
-      if (heatMapOnly && consumer.id !== 'market_context') continue;
+      if (heatMapOnly && consumer.id !== 'market_context' && consumer.id !== 'super_screen') {
+        continue;
+      }
       consumer.onTickBatch(validTicks, clock);
     }
   }
 
   /**
-   * Fans normalized REST `/data/quotes` snapshots into Screener 1/2/3 during pre-open and the
-   * opening 15-minute scan. After 09:30:30 IST, only the Heat Map (`market_context`) updates.
+   * Fans normalized REST `/data/quotes` snapshots into Screener 1/2/3/SuperScreen during pre-open
+   * and the opening 15-minute scan. After 09:30:30 IST, only SuperScreen (0 extra API calls)
+   * and Heat Map (`market_context`) continue updating.
    */
   public ingestRestTicks(ticks: Array<Record<string, unknown>>, clock = getIstClock()): void {
     if (ticks.length === 0) return;
     this.liveTickCount += ticks.length;
-    if (isHeatMapOnlyWindow(clock.isWeekday, clock.secondOfDay)) {
-      return;
-    }
+    const heatMapOnly = isHeatMapOnlyWindow(clock.isWeekday, clock.secondOfDay);
     for (const consumer of this.consumers.values()) {
       if (consumer.id === 'market_context') continue;
+      if (heatMapOnly && consumer.id !== 'super_screen') continue;
       consumer.onTickBatch(ticks, clock);
     }
   }
