@@ -179,7 +179,9 @@ class LiveMarketHub {
 
     try {
       const skt = fyersDataSocket.getInstance(`${appId}:${auth.token}`, logDir, false);
-      skt.autoReconnect(6);
+      if (typeof skt.autoreconnect === 'function') {
+        skt.autoreconnect(6);
+      }
 
       skt.on('connect', () => {
         this.socketConnected = true;

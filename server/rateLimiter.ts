@@ -59,8 +59,8 @@ export class FyersRateLimiter {
     }
     return {
       planTier,
-      maxPerSec: 4,
-      maxPerMin: 45,
+      maxPerSec: 3,
+      maxPerMin: 40,
       dailyLimit: 5000,
     };
   }

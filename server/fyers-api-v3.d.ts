@@ -7,7 +7,7 @@ declare module 'fyers-api-v3' {
     subscribe(symbols: string[], isDepth?: boolean): void;
     unsubscribe(symbols: string[]): void;
     mode(mode: unknown): void;
-    autoReconnect(retries: number): void;
+    autoreconnect(retries?: number): void;
     connect(): void;
     close(): void;
   }

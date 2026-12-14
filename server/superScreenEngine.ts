@@ -57,6 +57,7 @@ class SuperScreenEngine {
   private lastOiPollMs = 0;
   private lastOiPollIso: string | null = null;
   private oiPollInFlight = false;
+  private oiCooldownUntilMs = 0;
   private oiPausedReason: string | null = null;
 
   private lastNewsWindowKey = '';
@@ -209,6 +210,7 @@ class SuperScreenEngine {
 
   private async pollCandidateFuturesOi(): Promise<void> {
     if (this.oiPollInFlight) return;
+    if (Date.now() < this.oiCooldownUntilMs) return;
     const auth = getAuthState();
     const { appId, planTier } = getEnvConfig();
     if (!appId || !auth.token || auth.status === 'DISCONNECTED' || auth.status === 'EXPIRED') {
@@ -217,6 +219,11 @@ class SuperScreenEngine {
 
     const hardCap = planTier === 'PRIME' ? OI_DAILY_HARD_CAP_PRIME : OI_DAILY_HARD_CAP_STANDARD;
     const snap = rateLimiter.getSnapshot();
+    if (snap.backoff_until_epoch !== null || snap.requests_last_min >= 20) {
+      // Defer OI polling whenever a sync or rate-limit cooldown is active
+      this.lastOiPollMs = Date.now();
+      return;
+    }
     if (snap.daily_requests_used >= hardCap) {
       this.oiPausedReason = `OI polling paused at ${snap.daily_requests_used}/${hardCap} safety cap (reserving quota for Heat Map & sync)`;
       this.lastOiPollMs = Date.now();
@@ -242,7 +249,7 @@ class SuperScreenEngine {
         const futInfo = futuresMapper.getFutInfo(und);
         if (!futInfo) continue;
 
-        const acquired = await rateLimiter.acquireSlot(() => false, undefined, 'high');
+        const acquired = await rateLimiter.acquireSlot(() => false, undefined, 'normal');
         if (!acquired) break;
 
         try {
@@ -258,7 +265,8 @@ class SuperScreenEngine {
           });
           if (resp.status === 429) {
             rateLimiter.triggerBackoff(60, 'Fyers Depth OI HTTP 429');
-            this.oiPausedReason = 'Paused 60s due to HTTP 429';
+            this.oiCooldownUntilMs = Date.now() + 10 * 60 * 1000;
+            this.oiPausedReason = 'Paused 10m due to HTTP 429';
             break;
           }
           if (!resp.ok) continue;
@@ -275,6 +283,8 @@ class SuperScreenEngine {
               updatedAtMs: Date.now(),
             });
           }
+          // Gentle pacing between /data/depth calls (~2 req/sec max)
+          await new Promise((r) => setTimeout(r, 450));
         } catch {
           // Continue remaining candidates cleanly
         }
