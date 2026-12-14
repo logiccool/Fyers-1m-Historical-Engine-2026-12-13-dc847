@@ -258,7 +258,7 @@ export const Screener2Page: React.FC<Screener2PageProps> = ({
                   type="number"
                   min={0.1}
                   max={10000}
-                  step={0.5}
+                  step="any"
                   placeholder=" "
                   value={thresholdInput}
                   onChange={(e) => {

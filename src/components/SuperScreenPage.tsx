@@ -259,7 +259,7 @@ export const SuperScreenPage: React.FC<SuperScreenPageProps> = ({
                   type="number"
                   min={40}
                   max={95}
-                  step={5}
+                  step={1}
                   value={minScoreInput}
                   onChange={(e) => setMinScoreInput(e.target.value)}
                   className="w-16 rounded-lg border px-2 py-1.5 font-mono text-xs tabular-nums"
@@ -276,7 +276,7 @@ export const SuperScreenPage: React.FC<SuperScreenPageProps> = ({
                   id="ss-max-risk"
                   type="number"
                   min={500}
-                  step={500}
+                  step={1}
                   value={maxRiskInput}
                   onChange={(e) => setMaxRiskInput(e.target.value)}
                   className="w-24 rounded-lg border px-2 py-1.5 font-mono text-xs tabular-nums"
@@ -486,7 +486,7 @@ export const SuperScreenPage: React.FC<SuperScreenPageProps> = ({
                     <span style={{ color: 'var(--text-secondary)' }}>Trigger Entry (₹)</span>
                     <input
                       type="number"
-                      step="0.05"
+                      step="any"
                       value={ticketEntry}
                       onChange={(e) => setTicketEntry(e.target.value)}
                       className="rounded-lg border px-2.5 py-2 font-mono text-sm font-semibold tabular-nums"
@@ -501,7 +501,7 @@ export const SuperScreenPage: React.FC<SuperScreenPageProps> = ({
                     <span style={{ color: 'var(--text-secondary)' }}>Structural SL (1R)</span>
                     <input
                       type="number"
-                      step="0.05"
+                      step="any"
                       value={ticketSl}
                       onChange={(e) => setTicketSl(e.target.value)}
                       className="rounded-lg border px-2.5 py-2 font-mono text-sm font-semibold tabular-nums"
@@ -516,7 +516,7 @@ export const SuperScreenPage: React.FC<SuperScreenPageProps> = ({
                     <span style={{ color: 'var(--text-secondary)' }}>Target 1 (1.5R)</span>
                     <input
                       type="number"
-                      step="0.05"
+                      step="any"
                       value={ticketT1}
                       onChange={(e) => setTicketT1(e.target.value)}
                       className="rounded-lg border px-2.5 py-2 font-mono text-sm font-semibold tabular-nums"
@@ -531,7 +531,7 @@ export const SuperScreenPage: React.FC<SuperScreenPageProps> = ({
                     <span style={{ color: 'var(--text-secondary)' }}>Target 2 (2.5R)</span>
                     <input
                       type="number"
-                      step="0.05"
+                      step="any"
                       value={ticketT2}
                       onChange={(e) => setTicketT2(e.target.value)}
                       className="rounded-lg border px-2.5 py-2 font-mono text-sm font-semibold tabular-nums"
